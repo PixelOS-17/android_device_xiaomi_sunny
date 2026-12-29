@@ -15,6 +15,7 @@
  */
 
 #include "HalProxy.h"
+#include "RearLight.h"
 
 #include <android/hardware/sensors/2.0/types.h>
 
@@ -45,6 +46,9 @@ typedef V2_0::implementation::ISensorsSubHal*(SensorsHalGetSubHalFunc)(uint32_t*
 typedef V2_1::implementation::ISensorsSubHal*(SensorsHalGetSubHalV2_1Func)(uint32_t*);
 
 static constexpr int32_t kBitsAfterSubHalIndex = 24;
+
+// HalProxy is declared in hardware/interfaces, so this can't be a member.
+static RearLight sRearLight;
 
 /**
  * Set the subhal index as first byte of sensor handle and return this modified version.
@@ -181,6 +185,18 @@ Return<Result> HalProxy::activate(int32_t sensorHandle, bool enabled) {
     if (!isSubHalIndexValid(sensorHandle)) {
         return Result::BAD_VALUE;
     }
+    if (sRearLight.isFront(sensorHandle) || sRearLight.isRear(sensorHandle)) {
+        const int32_t rearHandle = sRearLight.getRearHandle();
+        const bool rearEnabled = sRearLight.setEnabled(sensorHandle, enabled);
+        Result result = getSubHalForSensorHandle(rearHandle)
+                                ->activate(clearSubHalIndex(rearHandle), rearEnabled);
+        if (sensorHandle == rearHandle) {
+            return result;
+        }
+        if (result != Result::OK) {
+            ALOGE("Failed to set the rear light sensor to %d", rearEnabled);
+        }
+    }
     return getSubHalForSensorHandle(sensorHandle)
             ->activate(clearSubHalIndex(sensorHandle), enabled);
 }
@@ -297,6 +313,15 @@ Return<Result> HalProxy::batch(int32_t sensorHandle, int64_t samplingPeriodNs,
                                int64_t maxReportLatencyNs) {
     if (!isSubHalIndexValid(sensorHandle)) {
         return Result::BAD_VALUE;
+    }
+    if (sRearLight.isFront(sensorHandle) && !sRearLight.isRearRequested()) {
+        const int32_t rearHandle = sRearLight.getRearHandle();
+        Result result = getSubHalForSensorHandle(rearHandle)
+                                ->batch(clearSubHalIndex(rearHandle), samplingPeriodNs,
+                                        maxReportLatencyNs);
+        if (result != Result::OK) {
+            ALOGE("Failed to batch the rear light sensor");
+        }
     }
     return getSubHalForSensorHandle(sensorHandle)
             ->batch(clearSubHalIndex(sensorHandle), samplingPeriodNs, maxReportLatencyNs);
@@ -521,6 +546,7 @@ void HalProxy::initializeSensorList() {
                     }
 
                     mSensors[sensor.sensorHandle] = sensor;
+                    sRearLight.addSensor(sensor);
                 }
             }
         });
@@ -682,10 +708,12 @@ void HalProxy::resetSharedWakelock() {
     mWakelockTimeoutResetTime = getTimeNow();
 }
 
-void HalProxy::postEventsToMessageQueue(const std::vector<Event>& events, size_t numWakeupEvents,
+void HalProxy::postEventsToMessageQueue(const std::vector<Event>& subHalEvents,
+                                        size_t numWakeupEvents,
                                         V2_0::implementation::ScopedWakelock wakelock) {
     size_t numToWrite = 0;
     std::lock_guard<std::mutex> lock(mEventQueueWriteMutex);
+    const std::vector<Event> events = sRearLight.processEvents(subHalEvents);
     if (wakelock.isLocked()) {
         incrementRefCountAndMaybeAcquireWakelock(numWakeupEvents);
     }
