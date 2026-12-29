@@ -1,0 +1,7 @@
+on boot
+    chown system system /sys/class/leds/vibrator/intensity
+
+service vendor.vibrator-sunny /vendor/bin/hw/android.hardware.vibrator-service.sunny
+    class hal
+    user system
+    group system
