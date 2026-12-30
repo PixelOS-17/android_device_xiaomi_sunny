@@ -12,11 +12,9 @@
 -->
 
 <resources>
-    <!-- Whether or not the device is capable of multiple levels of vibration intensity.
-         Note that this is different from whether it can control the vibration amplitude as some
-         devices will be able to vary their amplitude but do not possess enough dynamic range to
-         have distinct intensity levels -->
-    <bool name="config_vibration_supports_multiple_intensities">true</bool>
+    <!-- The number of vibration intensity levels supported by this device. If '1', the settings
+         app will use a toggle for the settings, otherwise a slider. -->
+    <integer name="config_vibration_supported_intensity_levels">3</integer>
 
     <!-- Whether to show a preference item for mobile plan -->
     <bool name="config_show_mobile_plan">false</bool>
