@@ -16,6 +16,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace aidl {
 namespace android {
@@ -58,6 +59,29 @@ const std::map<CompositePrimitive, Primitive> kPrimitives = {
         {CompositePrimitive::QUICK_FALL, {100, 1.0f, 0.0f}},
         {CompositePrimitive::LIGHT_TICK, {35, 1.0f, 1.0f}},
         {CompositePrimitive::LOW_TICK, {35, 1.0f, 1.0f}},
+};
+
+constexpr int32_t kDoubleClickDelayMs = 100;
+
+// The intensity alone changes a short pulse too little to feel, so the strengths also use pulses of
+// different lengths.
+const std::map<Effect, std::map<EffectStrength, CompositeEffect>> kEffects = {
+        {Effect::CLICK,
+         {{EffectStrength::LIGHT, {0, CompositePrimitive::LIGHT_TICK, 0.2f}},
+          {EffectStrength::MEDIUM, {0, CompositePrimitive::LIGHT_TICK, 1.0f}},
+          {EffectStrength::STRONG, {0, CompositePrimitive::CLICK, 1.0f}}}},
+        {Effect::DOUBLE_CLICK,
+         {{EffectStrength::LIGHT, {0, CompositePrimitive::LIGHT_TICK, 0.2f}},
+          {EffectStrength::MEDIUM, {0, CompositePrimitive::LIGHT_TICK, 1.0f}},
+          {EffectStrength::STRONG, {0, CompositePrimitive::CLICK, 1.0f}}}},
+        {Effect::TICK,
+         {{EffectStrength::LIGHT, {0, CompositePrimitive::LIGHT_TICK, 0.0f}},
+          {EffectStrength::MEDIUM, {0, CompositePrimitive::LIGHT_TICK, 0.5f}},
+          {EffectStrength::STRONG, {0, CompositePrimitive::LIGHT_TICK, 1.0f}}}},
+        {Effect::HEAVY_CLICK,
+         {{EffectStrength::LIGHT, {0, CompositePrimitive::LIGHT_TICK, 0.2f}},
+          {EffectStrength::MEDIUM, {0, CompositePrimitive::LIGHT_TICK, 1.0f}},
+          {EffectStrength::STRONG, {0, CompositePrimitive::CLICK, 1.0f}}}},
 };
 
 bool writeNode(const std::string& node, int32_t value) {
@@ -135,9 +159,19 @@ void Vibrator::playComposition(uint64_t session, const std::vector<CompositeEffe
     }
 }
 
+void Vibrator::startComposition(std::vector<CompositeEffect> composite,
+                                const std::shared_ptr<IVibratorCallback>& callback) {
+    std::lock_guard lock(mMutex);
+    const uint64_t session = startSessionLocked();
+    std::thread([this, session, composite = std::move(composite), callback] {
+        playComposition(session, composite);
+        notifyComplete(callback);
+    }).detach();
+}
+
 ndk::ScopedAStatus Vibrator::getCapabilities(int32_t* _aidl_return) {
-    *_aidl_return = IVibrator::CAP_ON_CALLBACK | IVibrator::CAP_AMPLITUDE_CONTROL |
-                    IVibrator::CAP_COMPOSE_EFFECTS;
+    *_aidl_return = IVibrator::CAP_ON_CALLBACK | IVibrator::CAP_PERFORM_CALLBACK |
+                    IVibrator::CAP_AMPLITUDE_CONTROL | IVibrator::CAP_COMPOSE_EFFECTS;
     return ndk::ScopedAStatus::ok();
 }
 
@@ -179,6 +213,9 @@ ndk::ScopedAStatus Vibrator::setAmplitude(float amplitude) {
 
 ndk::ScopedAStatus Vibrator::getSupportedEffects(std::vector<Effect>* _aidl_return) {
     _aidl_return->clear();
+    for (const auto& [effect, _] : kEffects) {
+        _aidl_return->push_back(effect);
+    }
     return ndk::ScopedAStatus::ok();
 }
 
@@ -224,19 +261,34 @@ ndk::ScopedAStatus Vibrator::compose(const std::vector<CompositeEffect>& composi
         }
     }
 
-    std::lock_guard lock(mMutex);
-    const uint64_t session = startSessionLocked();
-    std::thread([this, session, composite, callback] {
-        playComposition(session, composite);
-        notifyComplete(callback);
-    }).detach();
+    startComposition(composite, callback);
     return ndk::ScopedAStatus::ok();
 }
 
-ndk::ScopedAStatus Vibrator::perform(Effect /*effect*/, EffectStrength /*strength*/,
-                                     const std::shared_ptr<IVibratorCallback>& /*callback*/,
-                                     int32_t* /*_aidl_return*/) {
-    return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+ndk::ScopedAStatus Vibrator::perform(Effect effect, EffectStrength strength,
+                                     const std::shared_ptr<IVibratorCallback>& callback,
+                                     int32_t* _aidl_return) {
+    const auto strengths = kEffects.find(effect);
+    if (strengths == kEffects.end()) {
+        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+    }
+    const auto it = strengths->second.find(strength);
+    if (it == strengths->second.end()) {
+        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+    }
+
+    std::vector<CompositeEffect> composite = {it->second};
+    if (effect == Effect::DOUBLE_CLICK) {
+        composite.push_back(it->second);
+        composite.back().delayMs = kDoubleClickDelayMs;
+    }
+
+    *_aidl_return = 0;
+    for (const auto& e : composite) {
+        *_aidl_return += e.delayMs + kPrimitives.at(e.primitive).durationMs;
+    }
+    startComposition(std::move(composite), callback);
+    return ndk::ScopedAStatus::ok();
 }
 
 ndk::ScopedAStatus Vibrator::setExternalControl(bool /*enabled*/) {

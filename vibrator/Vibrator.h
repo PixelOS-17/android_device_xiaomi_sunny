@@ -57,10 +57,12 @@ class Vibrator : public BnVibrator {
     bool waitLocked(std::unique_lock<std::mutex>& lock, uint64_t session, int32_t durationMs);
     void playOn(uint64_t session, int32_t timeoutMs);
     void playComposition(uint64_t session, const std::vector<CompositeEffect>& composite);
+    void startComposition(std::vector<CompositeEffect> composite,
+                          const std::shared_ptr<IVibratorCallback>& callback);
 
     std::mutex mMutex;
     std::condition_variable mCondition;
-    // Every on, off and compose starts a new session, which ends the previous one.
+    // Every on, off, perform and compose starts a new session, which ends the previous one.
     uint64_t mSession = 0;
     float mAmplitude = 1.0f;
     bool mAmplitudeSet = false;
